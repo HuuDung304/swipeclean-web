@@ -175,7 +175,7 @@
     ];
 
     const state = {
-      screen: 'permission', // 'permission' | 'home' | 'swipe' | 'review' | 'success'
+      screen: 'home', // Vào thẳng màn Album, không hiện màn hình hỏi trung gian
       showSettings: false,
       invertSwipe: localStorage.getItem('sc_invert') === '1',
       totalFreedBytes: Number(localStorage.getItem('sc_freed') || 0),
@@ -193,6 +193,51 @@
       lastDeletedItems: [],
       lastFreedBytes: 0,
     };
+
+    // Lưu ảnh/video đã chọn vào IndexedDB để lần sau mở app tự động nạp lại ngay
+    const DB_NAME = 'swipeclean_db', STORE = 'media';
+    function openDB() {
+      return new Promise((res, rej) => {
+        const req = indexedDB.open(DB_NAME, 1);
+        req.onupgradeneeded = () => req.result.createObjectStore(STORE, { keyPath: 'id' });
+        req.onsuccess = () => res(req.result);
+        req.onerror = () => rej(req.error);
+      });
+    }
+    async function saveMediaToDB(items) {
+      try {
+        const db = await openDB();
+        const tx = db.transaction(STORE, 'readwrite');
+        const st = tx.objectStore(STORE);
+        for (const it of items) {
+          if (it.blob) st.put({ id: it.id, name: it.name, title: it.title, dateStr: it.dateStr, timeStr: it.timeStr, monthKey: it.monthKey, monthLabel: it.monthLabel, sizeBytes: it.sizeBytes, res: it.res, fmt: it.fmt, isVideo: it.isVideo, isShot: it.isShot, blob: it.blob });
+        }
+      } catch (_) {}
+    }
+    async function deleteMediaFromDB(ids) {
+      try {
+        const db = await openDB();
+        const tx = db.transaction(STORE, 'readwrite');
+        const st = tx.objectStore(STORE);
+        for (const id of ids) st.delete(id);
+      } catch (_) {}
+    }
+    async function restoreMediaFromDB() {
+      try {
+        const db = await openDB();
+        const tx = db.transaction(STORE, 'readonly');
+        const req = tx.objectStore(STORE).getAll();
+        req.onsuccess = () => {
+          const rows = req.result || [];
+          if (rows.length > 0) {
+            state.library = rows.map(r => ({ ...r, url: URL.createObjectURL(r.blob) }))
+              .sort((a, b) => b.monthKey.localeCompare(a.monthKey));
+            state.isRealLibrary = true;
+            render();
+          }
+        };
+      } catch (_) {}
+    }
 
     const root = document.getElementById('screenRoot');
     const fileInput = document.getElementById('fileInput');
@@ -256,6 +301,7 @@
           isVideo,
           isShot,
           url,
+          blob: file,
         };
       }).sort((a, b) => b.monthKey.localeCompare(a.monthKey));
 
@@ -266,10 +312,11 @@
         state.library = [...parsed, ...state.library];
       }
 
+      saveMediaToDB(parsed);
       fileInput.value = '';
       state.screen = 'home';
       render();
-      showToast(`Đã nạp ${parsed.length} ảnh/video từ thư viện`);
+      showToast(`Đã nạp & lưu ${parsed.length} ảnh/video vào Album`);
     });
 
     function openPicker() {
@@ -909,6 +956,7 @@
         const remBefore = state.photos.slice(0, state.currentIndex).filter(p => !delSet.has(p.id)).length;
         state.photos = state.photos.filter(p => !delSet.has(p.id));
         state.library = state.library.filter(p => !delSet.has(p.id));
+        deleteMediaFromDB(Array.from(delSet));
         state.currentIndex = Math.min(remBefore, state.photos.length);
 
         state.screen = 'success';
@@ -987,6 +1035,7 @@
       requestAnimationFrame(tick);
     }
 
+    restoreMediaFromDB();
     render();
   </script>
 </body>
